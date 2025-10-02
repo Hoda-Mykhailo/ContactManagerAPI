@@ -1,0 +1,341 @@
+﻿@{
+    ViewData["Title"] = "Contact Manager";
+    Layout = "_Layout"; // змініть, якщо у вас інше Layout або хочете без Layout
+}
+
+<h1>Contact Manager</h1>
+
+<section style="margin-bottom:20px;">
+    <form id="uploadForm" enctype="multipart/form-data">
+        <label for="csvFile">Завантажити CSV (поля: Name, Date of birth, Married, Phone, Salary):</label>
+        <input type="file" id="csvFile" name="file" accept=".csv" />
+        <button type="submit">Завантажити</button>
+    </form>
+    <div id="uploadResult" style="margin-top:8px;color:green"></div>
+</section>
+
+<section style="margin-bottom:10px;">
+    <input id="globalFilter" placeholder="Фільтр по всіх полях..." style="width:300px;padding:6px;" />
+    <label style="margin-left:20px;">
+        Перегляд:
+        <select id="pageSize" style="margin-left:6px;">
+            <option value="0">Усі</option>
+            <option value="10">10</option>
+            <option value="25">25</option>
+            <option value="50">50</option>
+        </select>
+    </label>
+</section>
+
+<table id="contactsTable" style="width:100%;border-collapse:collapse;">
+    <thead>
+        <tr>
+            <th data-col="name" class="sortable" style="cursor:pointer;border-bottom:1px solid #ccc;padding:6px;">Name ▲▼</th>
+            <th data-col="dateOfBirth" class="sortable" style="cursor:pointer;border-bottom:1px solid #ccc;padding:6px;">Date of birth ▲▼</th>
+            <th data-col="married" class="sortable" style="cursor:pointer;border-bottom:1px solid #ccc;padding:6px;">Married ▲▼</th>
+            <th data-col="phone" class="sortable" style="cursor:pointer;border-bottom:1px solid #ccc;padding:6px;">Phone ▲▼</th>
+            <th data-col="salary" class="sortable" style="cursor:pointer;border-bottom:1px solid #ccc;padding:6px;">Salary ▲▼</th>
+            <th style="border-bottom:1px solid #ccc;padding:6px;">Actions</th>
+        </tr>
+    </thead>
+    <tbody id="contactsBody"></tbody>
+</table>
+
+<div id="pager" style="margin-top:12px;"></div>
+
+<style>
+    #contactsTable td, #contactsTable th { padding:6px; border-bottom:1px solid #eee; vertical-align:middle; }
+    #contactsTable tr:nth-child(even) { background:#fafafa; }
+    .btn { padding:6px 8px; margin-right:4px; cursor:pointer; }
+    .btn-edit { background:#f0ad4e; color:white; border:none; }
+    .btn-delete { background:#d9534f; color:white; border:none; }
+    .btn-save { background:#5cb85c; color:white; border:none; }
+    .btn-cancel { background:#6c757d; color:white; border:none; }
+    input[type="text"], input[type="date"], input[type="number"], select { padding:4px; }
+</style>
+
+<script>
+    // Contact Manager client-side script
+    (function () {
+        let contacts = [];
+        let sortState = { col: null, dir: 1 }; // dir: 1 asc, -1 desc
+        let pageSize = 0;
+        let currentPage = 1;
+
+        // Helper: escape HTML
+        function escapeHtml(text) {
+            if (text === null || text === undefined) return '';
+            return String(text).replace(/[&<>"'`]/g, function (s) {
+                return ({
+                    '&': '&amp;',
+                    '<': '&lt;',
+                    '>': '&gt;',
+                    '"': '&quot;',
+                    "'": '&#39;',
+                    '`': '&#96;'
+                })[s];
+            });
+        }
+
+        // Load all contacts from server
+        async function loadContacts() {
+            try {
+                const res = await fetch('/contacts/all');
+                if (!res.ok) throw new Error('Failed to load contacts: ' + res.status);
+                contacts = await res.json();
+                currentPage = 1;
+                renderTable();
+            } catch (err) {
+                alert('Помилка при завантаженні даних: ' + err.message);
+                console.error(err);
+            }
+        }
+
+        // Render table with current filter/sort/pagination
+        function renderTable() {
+            const q = document.getElementById('globalFilter').value.trim().toLowerCase();
+            let filtered = contacts.filter(c => {
+                if (!q) return true;
+                return JSON.stringify(c).toLowerCase().includes(q);
+            });
+
+            // Sorting
+            if (sortState.col) {
+                filtered.sort((a, b) => {
+                    let av = getFieldValue(a, sortState.col);
+                    let bv = getFieldValue(b, sortState.col);
+
+                    if (av === null || av === undefined) av = '';
+                    if (bv === null || bv === undefined) bv = '';
+
+                    // If date
+                    if (sortState.col === 'dateOfBirth') {
+                        av = new Date(av);
+                        bv = new Date(bv);
+                        return (av - bv) * sortState.dir;
+                    }
+
+                    // numeric
+                    if (sortState.col === 'salary') {
+                        return (Number(av) - Number(bv)) * sortState.dir;
+                    }
+
+                    // boolean
+                    if (sortState.col === 'married') {
+                        return ((av === true) - (bv === true)) * sortState.dir;
+                    }
+
+                    // string
+                    return String(av).localeCompare(String(bv)) * sortState.dir;
+                });
+            }
+
+            // Pagination
+            const tbody = document.getElementById('contactsBody');
+            tbody.innerHTML = '';
+            pageSize = Number(document.getElementById('pageSize').value) || 0;
+            const total = filtered.length;
+            let paged = filtered;
+            if (pageSize > 0) {
+                const pages = Math.max(1, Math.ceil(total / pageSize));
+                if (currentPage > pages) currentPage = pages;
+                const start = (currentPage - 1) * pageSize;
+                paged = filtered.slice(start, start + pageSize);
+            } else {
+                currentPage = 1;
+            }
+
+            for (const c of paged) {
+                const tr = document.createElement('tr');
+                tr.dataset.id = c.id;
+                tr.innerHTML = `
+                    <td class="cell name">${escapeHtml(c.name)}</td>
+                    <td class="cell dateOfBirth">${formatDate(c.dateOfBirth)}</td>
+                    <td class="cell married">${c.married ? 'Yes' : 'No'}</td>
+                    <td class="cell phone">${escapeHtml(c.phone)}</td>
+                    <td class="cell salary">${formatNumber(c.salary)}</td>
+                    <td>
+                        <button class="btn btn-edit">Edit</button>
+                        <button class="btn btn-delete">Delete</button>
+                    </td>
+                `;
+                tbody.appendChild(tr);
+            }
+
+            renderPager(total);
+        }
+
+        function getFieldValue(obj, col) {
+            if (!obj) return '';
+            return obj[col];
+        }
+
+        function formatDate(val) {
+            if (!val) return '';
+            try {
+                const d = new Date(val);
+                if (isNaN(d)) return val;
+                return d.toLocaleDateString();
+            } catch (e) { return val; }
+        }
+
+        function formatNumber(val) {
+            if (val === null || val === undefined) return '';
+            return Number(val).toFixed(2);
+        }
+
+        // Upload CSV form handling
+        document.getElementById('uploadForm').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const fileInput = document.getElementById('csvFile');
+            if (!fileInput.files.length) { alert('Оберіть CSV файл'); return; }
+
+            const form = new FormData();
+            form.append('file', fileInput.files[0]);
+
+            const uploadResult = document.getElementById('uploadResult');
+            uploadResult.style.color = 'black';
+            uploadResult.textContent = 'Завантаження...';
+
+            try {
+                const res = await fetch('/contacts/upload', { method: 'POST', body: form });
+                if (!res.ok) {
+                    const txt = await res.text();
+                    uploadResult.style.color = 'red';
+                    uploadResult.textContent = 'Помилка імпорту: ' + txt;
+                    return;
+                }
+                const json = await res.json().catch(()=>null);
+                const count = (json && (json.count || json.Count)) || null;
+                uploadResult.style.color = 'green';
+                uploadResult.textContent = count ? `Імпортовано ${count} рядків` : 'Імпорт завершено';
+                fileInput.value = '';
+                await loadContacts();
+            } catch (err) {
+                uploadResult.style.color = 'red';
+                uploadResult.textContent = 'Помилка: ' + err.message;
+                console.error(err);
+            }
+        });
+
+        // Global filter
+        document.getElementById('globalFilter').addEventListener('input', () => {
+            currentPage = 1;
+            renderTable();
+        });
+
+        // Page size change
+        document.getElementById('pageSize').addEventListener('change', () => {
+            currentPage = 1;
+            renderTable();
+        });
+
+        // Sorting handling (click on header)
+        document.querySelectorAll('#contactsTable thead th.sortable').forEach(th => {
+            th.addEventListener('click', () => {
+                const col = th.dataset.col;
+                if (sortState.col === col) sortState.dir = -sortState.dir;
+                else { sortState.col = col; sortState.dir = 1; }
+                renderTable();
+            });
+        });
+
+        // Delegate edit/delete clicks
+        document.getElementById('contactsBody').addEventListener('click', async (e) => {
+            const tr = e.target.closest('tr');
+            if (!tr) return;
+            const id = tr.dataset.id;
+            if (e.target.classList.contains('btn-delete')) {
+                if (!confirm('Видалити запис?')) return;
+                try {
+                    const res = await fetch(`/contacts/delete/${id}`, { method: 'DELETE' });
+                    if (res.ok || res.status === 204) {
+                        // remove locally
+                        contacts = contacts.filter(c => String(c.id) !== String(id));
+                        renderTable();
+                    } else {
+                        const txt = await res.text();
+                        alert('Delete failed: ' + txt);
+                    }
+                } catch (err) { alert('Помилка при видаленні: ' + err.message); }
+            }
+
+            if (e.target.classList.contains('btn-edit')) {
+                enterEditMode(tr, id);
+            }
+        });
+
+        // Enter edit mode for a row
+        function enterEditMode(tr, id) {
+            const c = contacts.find(x => String(x.id) === String(id));
+            if (!c) return;
+            tr.querySelector('.name').innerHTML = `<input class="edit-name" type="text" value="${escapeHtml(c.name)}" />`;
+            // date input value as yyyy-mm-dd
+            const isoDate = (c.dateOfBirth && new Date(c.dateOfBirth).toISOString().slice(0,10)) || '';
+            tr.querySelector('.dateOfBirth').innerHTML = `<input class="edit-dob" type="date" value="${isoDate}" />`;
+            tr.querySelector('.married').innerHTML = `<select class="edit-married"><option value="true" ${c.married ? 'selected':''}>Yes</option><option value="false" ${!c.married ? 'selected':''}>No</option></select>`;
+            tr.querySelector('.phone').innerHTML = `<input class="edit-phone" type="text" value="${escapeHtml(c.phone)}" />`;
+            tr.querySelector('.salary').innerHTML = `<input class="edit-salary" type="number" step="0.01" value="${formatNumber(c.salary)}" />`;
+            const actionsTd = tr.querySelector('td:last-child');
+            actionsTd.innerHTML = `<button class="btn btn-save">Save</button> <button class="btn btn-cancel">Cancel</button>`;
+
+            actionsTd.querySelector('.btn-cancel').addEventListener('click', () => renderTable());
+
+            actionsTd.querySelector('.btn-save').addEventListener('click', async () => {
+                const dto = {
+                    id: c.id,
+                    name: tr.querySelector('.edit-name').value.trim(),
+                    dateOfBirth: tr.querySelector('.edit-dob').value,
+                    married: tr.querySelector('.edit-married').value === 'true',
+                    phone: tr.querySelector('.edit-phone').value.trim(),
+                    salary: parseFloat(tr.querySelector('.edit-salary').value || 0)
+                };
+
+                // basic validation
+                if (!dto.name) { alert('Name is required'); return; }
+                try {
+                    const res = await fetch(`/contacts/update/${c.id}`, {
+                        method: 'PUT',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(dto)
+                    });
+                    if (res.ok) {
+                        // update local
+                        const idx = contacts.findIndex(x => String(x.id) === String(c.id));
+                        if (idx >= 0) contacts[idx] = Object.assign({}, contacts[idx], dto);
+                        renderTable();
+                    } else {
+                        const txt = await res.text();
+                        alert('Save failed: ' + txt);
+                    }
+                } catch (err) {
+                    alert('Помилка при збереженні: ' + err.message);
+                }
+            });
+        }
+
+        // Pager render
+        function renderPager(total) {
+            const pager = document.getElementById('pager');
+            if (pageSize <= 0) { pager.innerHTML = ''; return; }
+            const pages = Math.max(1, Math.ceil(total / pageSize));
+            let html = `Сторінка: `;
+            for (let i = 1; i <= pages; i++) {
+                if (i === currentPage) html += `<strong style="margin-right:6px;">${i}</strong>`;
+                else html += `<a href="#" class="page-link" data-page="${i}" style="margin-right:6px;">${i}</a>`;
+            }
+            pager.innerHTML = html;
+
+            pager.querySelectorAll('a.page-link').forEach(a => {
+                a.addEventListener('click', (ev) => {
+                    ev.preventDefault();
+                    const p = Number(a.dataset.page);
+                    if (!isNaN(p)) { currentPage = p; renderTable(); }
+                });
+            });
+        }
+
+        // Initial load
+        loadContacts();
+    })();
+</script>
